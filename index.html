@@ -360,6 +360,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--lila);box-shadow:0 0 
 .sch-row .field{margin:0}.sch-l{display:flex;flex-direction:column;padding-bottom:6px}.sch-l b{color:var(--lila);font-size:14px}
 @media (max-width:560px){.sch-row{grid-template-columns:1fr 1fr}.sch-l{grid-column:1/-1;flex-direction:row;gap:8px;padding:0}}
 .qrow.group.card{background:#eef4ff}.qrow.group.card:hover{background:#e4edff}.qrow.group.card .caret svg{color:var(--azul)}
+.qstats small svg{width:11px;height:11px;vertical-align:-1px;opacity:.7}.qpanel b.clickable{text-decoration:underline dotted;cursor:pointer}
 </style>
 </head>
 <body>
@@ -1474,12 +1475,12 @@ function quincenaPanel(slot, sum) {
   }).join('') || `<div class="empty" style="padding:12px">Ningún pago vence en estas fechas.</div>`;
 
   return `<section class="qpanel ${isNow ? 'now' : ''}">
-    <div class="between wrap"><div><h2 class="qtitle">${q === 'Q1' ? '1ª' : '2ª'} quincena ${isNow ? '<span class="chip lila">ACTUAL</span>' : ''}</h2><div class="small muted">Del ${dateLabel(range.from)} al ${dateLabel(addDaysISO(range.to, -1))} · recibes el <b>${dateLabel(slotDate(S, slot))}</b></div></div>
-      <button class="btn sm" data-act="newExtra" data-slot="${slot}">${ic('plus')} Extra</button></div>
+    <div class="between wrap"><div><h2 class="qtitle">${q === 'Q1' ? '1ª' : '2ª'} quincena ${isNow ? '<span class="chip lila">ACTUAL</span>' : ''}</h2><div class="small muted">Del ${dateLabel(range.from)} al ${dateLabel(addDaysISO(range.to, -1))} · recibes el <b class="clickable" data-act="editSalarySlot" data-slot="${slot}">${dateLabel(slotDate(S, slot))}</b>${S.slotDateOverride[slot] ? ' <span class="chip lila">cambiado</span>' : ''}</div></div>
+      <div class="row"><button class="btn sm" data-act="editSalarySlot" data-slot="${slot}" title="Cambiar monto o día de pago de esta quincena">${ic('edit')} Nómina</button><button class="btn sm" data-act="newExtra" data-slot="${slot}">${ic('plus')} Extra</button></div></div>
     <div class="qfree2 ${sum.free < 0 ? 'neg' : ''}"><div><div class="lbl">Libre después de apartar</div><div class="val">${money(sum.free)}</div><div class="sub">${sum.free < 0 ? 'Te falta para cubrir esta quincena' : 'Lo que te queda disponible en esta quincena'}</div></div>
       <div class="rings"><div class="ring2 azul" style="--p:${pct}"><div><b>${pct}%</b><span>apartado</span></div></div><div class="ring2 verde" style="--p:${payPct}"><div><b>${payPct}%</b><span>pagado</span></div></div></div></div>
     <div class="qstats">
-      <div class="clickable" data-act="editSalarySlot" data-slot="${slot}"><span>Entra</span><b>${money(sum.income)}</b><small>Sueldo ${money(sum.salary.amount)}${sum.salary.overridden ? ' (ajustado)' : ''}${sum.extrasTotal ? ' + extra ' + money(sum.extrasTotal) : ''}</small></div>
+      <div class="clickable" data-act="editSalarySlot" data-slot="${slot}"><span>Entra</span><b>${money(sum.income)}</b><small>${ic('edit')} Sueldo ${money(sum.salary.amount)}${sum.salary.overridden ? ' (ajustado)' : ''}${sum.extrasTotal ? ' + extra ' + money(sum.extrasTotal) : ''}</small></div>
       <div><span>A apartar</span><b>${money(sum.apartTotal + sv.amount)}</b><small>${sv.amount ? 'incluye ahorro ' + money(sv.amount) : 'pagos de la quincena'}</small></div>
       <div><span>Ya apartado</span><b>${money(sum.apartDone + (sv.done ? sv.amount : savedInSlot(S, slot)))}</b><small>${pend + (sv.done ? 0 : sv.amount - savedInSlot(S, slot)) > 0.009 ? 'faltan ' + money(pend + (sv.done ? 0 : sv.amount - savedInSlot(S, slot))) : '✓ todo apartado'}</small></div>
     </div>
@@ -2337,7 +2338,7 @@ function openCardForm(c = null, preset = null) {
     ${!credit ? `<div class="fgrid"><div class="field"><label>Saldo de hoy <span class="muted">(o de una fecha)</span></label><input type="number" step="0.01" name="initialBalance" value="${c.initialBalance ?? ''}" placeholder="0.00"></div><div class="field"><label>Al día</label><input type="date" name="initialDate" value="${c.initialDate || todayISO()}"><span class="help">Desde aquí la app lleva el saldo.</span></div></div>` : ''}
     <div class="field"><label>¿Cómo apartas para esta ${credit ? 'tarjeta' : 'cuenta'}?</label><select name="apartRule">${Object.entries(APART_RULES).map(([k, v]) => `<option value="${k}" ${c.apartRule === k ? 'selected' : ''}>${v}</option>`).join('')}</select><span class="help">Cada movimiento puede cambiarlo si lo necesitas.</span></div>
     <div class="fgrid"><div class="field"><label>Color <span class="muted">(opcional)</span></label><input type="color" name="color" value="${c.color || cardColor(c)}" style="height:42px;padding:4px"></div><div class="field"><label>Logo propio <span class="muted">(opcional)</span></label><input type="file" accept="image/*" name="logoFile">${curLogo() ? `<div class="row" style="margin-top:8px"><div class="logo lg"><img src="${curLogo()}" alt=""></div><button type="button" class="btn sm" data-logoadj>${ic('move')} Ajustar logo</button></div>` : ''}</div></div>
-    <div class="actions">${!isNew ? `<button class="btn danger left" data-cdel>${ic('archive')} Archivar</button><button type="button" class="btn" data-cdup>${ic('copy')} Duplicar</button>` : ''}<button class="btn" data-act="close">Cancelar</button><button class="btn primary" data-csave>Guardar</button></div>`;
+    <div class="actions">${!isNew ? `<button type="button" class="btn danger left" data-cdelete>${ic('trash')} Eliminar</button><button type="button" class="btn" data-cdel>${ic('archive')} Archivar</button><button type="button" class="btn" data-cdup>${ic('copy')} Duplicar</button>` : ''}<button class="btn" data-act="close">Cancelar</button><button class="btn primary" data-csave>Guardar</button></div>`;
   };
   const customOf = id => S.customBanks.find(b => b.id === id);
   const curLogo = () => c._logo || customOf(c.bankId)?.logo || '';
@@ -2359,6 +2360,27 @@ function openCardForm(c = null, preset = null) {
       if (b.hasAttribute('data-logoadj')) { const out = await openLogoEditor(curLogo()); if (out) { read(root); c._logo = out; draw(root); } return; }
       if (b.dataset.cfreq) { read(root); c.qDays = b.dataset.cfreq === 'biweekly' ? (c.qDays || [15, 30]) : undefined; draw(root); return; }
       if (b.dataset.ctype) { read(root); c.type = b.dataset.ctype; if (c.type === 'cash' && !c.name) c.name = 'Efectivo'; draw(root); }
+      if (b.hasAttribute('data-cdelete')) {
+        const movs = S.movements.filter(m => m.cardId === c.id);
+        const trs = (S.transfers || []).filter(t => t.from === c.id || t.to === c.id);
+        const msg = `¿Eliminar "${c.name}" para siempre?` + (movs.length ? `\n\nTambién se borrarán sus ${movs.length} movimiento(s)` + (trs.length ? ` y ${trs.length} transferencia(s)` : '') + '. Si quieres conservarlos, mejor usa Archivar.' : (trs.length ? `\n\nTambién se borrarán ${trs.length} transferencia(s).` : '')) + '\n\nEsto no se puede deshacer.';
+        if (!confirm(msg)) return;
+        commit(S => {
+          const ids = new Set(S.movements.filter(m => m.cardId === c.id).map(m => m.id));
+          S.movements = S.movements.filter(m => m.cardId !== c.id);
+          S.transfers = (S.transfers || []).filter(t => t.from !== c.id && t.to !== c.id);
+          S.cards = S.cards.filter(x => x.id !== c.id);
+          ['salaryAccount', 'payAccount', 'transferTo'].forEach(k => { if (S.config[k] === c.id) delete S.config[k]; });
+          ['extras', 'payments'].forEach(k => (S[k] || []).forEach(e => { if (e.accountId === c.id) delete e.accountId; }));
+          // limpia marcas de los movimientos borrados
+          ['paid', 'apartado', 'apartMove', 'apartCustom', 'paidAt', 'paidFrom', 'shareOverride', 'dueOverride', 'amountOverride'].forEach(k => {
+            const o = S[k]; if (!o) return;
+            Object.keys(o).forEach(key => { const mid = key.split(/[#@|~]/)[0]; if (ids.has(mid)) delete o[key]; });
+          });
+          Object.keys(S.paidFrom || {}).forEach(k => { if (S.paidFrom[k] === c.id) delete S.paidFrom[k]; });
+        }, 'Tarjeta eliminada');
+        closeModal(); ui.cardId = null; if (ui.page === 'cardDetail' || ui.page === 'accountDetail') ui.page = 'cards'; render(); return;
+      }
       if (b.hasAttribute('data-cdel')) { if (confirm('¿Archivar esta tarjeta? Sus movimientos se conservan.')) { commit(S => { cardById(S, c.id).archived = true; }, 'Tarjeta archivada'); closeModal(); ui.cardId = null; render(); } }
       if (b.hasAttribute('data-csave')) {
         read(root);
