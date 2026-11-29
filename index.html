@@ -478,6 +478,7 @@ function normalizeState(s) {
 
 /* ---------- quincenas (slots) ----------
    Q1 = el primer pago del mes (por defecto día 14), Q2 = el segundo (día 28). */
+function addDaysISO(s, n) { const { y, m, d } = parseISO(s); const t = new Date(y, m, d + n); return iso(t.getFullYear(), t.getMonth(), t.getDate()); }
 const slotKey = (ym, q) => `${ym}-${q}`;
 const slotParts = k => ({ ym: k.slice(0, 7), q: k.slice(8) });
 function slotDate(S, k) {
@@ -496,7 +497,12 @@ function slotForDate(S, dateISO) {
   }
   return slotKey(addYM(ym, -1), 'Q1');
 }
-function slotRange(S, k) { return { from: slotDate(S, k), to: slotDate(S, nextSlot(k)) }; } // [from, to)
+// Calendario base de las quincenas (sin los cambios de "me pagaron otro día").
+// Los pagos y apartados se acomodan con este calendario, así mover tu día de pago no revuelve lo ya planeado.
+const nominalS = S => (S.slotDateOverride && Object.keys(S.slotDateOverride).length ? { ...S, slotDateOverride: {} } : S);
+const slotBaseDate = (S, k) => slotDate(nominalS(S), k);
+const slotForDue = (S, dateISO) => slotForDate(nominalS(S), dateISO);
+function slotRange(S, k) { return { from: slotBaseDate(S, k), to: slotBaseDate(S, nextSlot(k)) }; } // [from, to)
 const slotCmp = (a, b) => a.localeCompare(b);
 
 /* ---------- tarjetas ---------- */
@@ -732,7 +738,7 @@ function apartPlan(S, o) {
     return custom.filter(c => Number(c.amount) > 0).map(c => ({ slot: c.slot, amount: round2(Number(c.amount) * k) }));
   }
   if (S.apartMove[o.id]) return [{ slot: S.apartMove[o.id], amount }];
-  const lastBefore = slotForDate(S, o.dueDate);
+  const lastBefore = slotForDue(S, o.dueDate);
   let slots;
   const r = ruleFor(S, o);
   const bym = o.budgetYM || o.payYM;
@@ -740,7 +746,13 @@ function apartPlan(S, o) {
   else if (r === 'q2') slots = [slotKey(bym, 'Q2')];
   else if (r === 'q1q2') slots = [slotKey(bym, 'Q1'), slotKey(bym, 'Q2')];
   else if (r === 'q2prev') slots = [slotKey(addYM(bym, -1), 'Q2'), slotKey(bym, 'Q1')];
-  else if (r === 'entry') slots = [o.legacyQ ? slotKey(bym, o.legacyQ) : lastBefore];
+  else if (r === 'entry') {
+    // Pagos quincenales nuevos (Aplazo, etc.): se apartan con el último sueldo que llega ANTES de cada pago.
+    // Ej. un pago el día 6 sale de la quincena del 30 anterior, no de la del 15.
+    const bw = o.m.freq === 'biweekly' && !o.m.legacy;
+    // El 1er pago (el que activa el crédito) se paga el día de la compra: va en la quincena del mes de compra.
+    slots = [o.legacyQ && (!bw || o.k === 1) ? slotKey(bym, o.legacyQ) : lastBefore];
+  }
   else if (r === 'split2') slots = [prevSlot(lastBefore), lastBefore];
   else if (r === 'early') slots = [prevSlot(lastBefore)];
   else if (r === 'mq1' || r === 'mq2' || r === 'mq12') { const m0 = o.budgetYM || slotParts(lastBefore).ym; slots = r === 'mq1' ? [slotKey(m0, 'Q1')] : r === 'mq2' ? [slotKey(m0, 'Q2')] : [slotKey(m0, 'Q1'), slotKey(m0, 'Q2')]; }
@@ -752,7 +764,7 @@ function apartPlan(S, o) {
   // (Lo importado de la app anterior conserva sus quincenas tal cual.)
   // Las reglas automáticas no apartan después del pago; las de Q1/Q2 del mes se respetan como las elegiste.
   if (!o.m.legacy && !['q1', 'q2', 'q1q2', 'q2prev', 'entry', 'mq1', 'mq2', 'mq12'].includes(r)) {
-    const earliest = slotForDate(S, o.chargeDate);
+    const earliest = slotForDue(S, o.chargeDate);
     slots = slots.map(s => (slotCmp(s, lastBefore) > 0 ? lastBefore : s)).map(s => (slotCmp(s, earliest) < 0 ? earliest : s));
   }
   // División con monto elegido para la primera quincena
@@ -862,17 +874,32 @@ function personLedger(S, personId, untilISO = null) {
       (o.dueDate <= limit ? iOwe : upcoming).push({ ...row, dir: 'out' });
     }
   }
-  const pays = S.payments.filter(p => p.personId === personId && p.date <= limit);
+  // Pagos hechos por adelantado a un cargo que aún no vence: cubren ese cargo, no son "dinero de más".
+  const upById = new Map(upcoming.map(r => [r.o.id, r]));
+  const allPays = S.payments.filter(p => p.personId === personId && p.date <= limit);
+  const pays = allPays.filter(p => !(p.occId && upById.has(p.occId)));
+  allPays.filter(p => p.occId && upById.has(p.occId)).forEach(p => { const r = upById.get(p.occId); r.covered = round2((r.covered || 0) + (Number(p.amount) || 0)); r.pending = round2(Math.max(0, r.amount - r.covered)); r.prepaid = true; });
   const received = round2(pays.filter(p => p.dir === 'in').reduce((s, p) => s + (Number(p.amount) || 0), 0));
   const sent = round2(pays.filter(p => p.dir === 'out').reduce((s, p) => s + (Number(p.amount) || 0), 0));
   const fifo = (rows, money) => { rows.sort((a, b) => a.date.localeCompare(b.date)); let left = money; for (const r of rows) { const c = Math.min(r.amount, Math.max(0, left)); r.covered = round2(c); r.pending = round2(r.amount - c); left = round2(left - c); } return left; };
   const extraIn = fifo(theyOwe, received);
-  const extraOut = fifo(iOwe, sent);
+  // Cargos marcados "Pagado" que no tienen un pago registrado (p. ej. importados): ya están saldados.
+  const withRecord = new Set(S.payments.filter(p => p.personId === personId && p.occId).map(p => p.occId));
+  const settled = iOwe.filter(r => isPaid(S, r.o) && !withRecord.has(r.o.id));
+  settled.forEach(r => { r.covered = r.amount; r.pending = 0; });
+  const extraOut = fifo(iOwe.filter(r => !settled.includes(r)), sent);
+  iOwe.sort((a, b) => a.date.localeCompare(b.date));
   const owesMe = round2(theyOwe.reduce((s, r) => s + r.pending, 0));
   const iOweThem = round2(iOwe.reduce((s, r) => s + r.pending, 0));
   const balance = round2(owesMe - iOweThem - extraIn + extraOut); // >0 me debe, <0 le debo
   upcoming.sort((a, b) => a.date.localeCompare(b.date));
-  return { theyOwe, iOwe, upcoming, received, sent, owesMe, iOweThem, extraIn, extraOut, balance, payments: S.payments.filter(p => p.personId === personId).sort((a, b) => b.date.localeCompare(a.date)) };
+  // Lo que viene en los próximos 30 días (para ver el neto real, no solo "a hoy")
+  const soonLimit = addDaysISO(limit, 30);
+  const soon = upcoming.filter(r => r.date <= soonLimit);
+  const soonOut = round2(soon.filter(r => r.dir === 'out').reduce((s, r) => s + (r.pending ?? r.amount), 0));
+  const soonIn = round2(soon.filter(r => r.dir === 'in').reduce((s, r) => s + (r.pending ?? r.amount), 0));
+  const net30 = round2(balance + soonIn - soonOut); // >0 te debe, <0 le debes (contando los próximos 30 días)
+  return { soonOut, soonIn, net30, theyOwe, iOwe, upcoming, received, sent, owesMe, iOweThem, extraIn, extraOut, balance, payments: S.payments.filter(p => p.personId === personId).sort((a, b) => b.date.localeCompare(a.date)) };
 }
 
 /* ---------- resumen mensual ---------- */
@@ -900,7 +927,7 @@ const savingIcon = S => S.categories.find(c => norm(c.name) === 'ahorro')?.icon 
 // Q1 si el pago cae del 1 al 15, Q2 si cae del 16 al fin de mes.
 function paySlotFor(S, o, plan) {
   plan = plan || apartPlan(S, o);
-  if (!plan.length) return slotForDate(S, o.dueDate);
+  if (!plan.length) return slotForDue(S, o.dueDate);
   if (plan.length === 1) return plan[0].slot;
   if (o.legacyQ && o.budgetYM) { const k = slotKey(o.budgetYM, o.legacyQ); if (plan.some(p => p.slot === k)) return k; }
   const k = slotKey(ymOfISO(o.dueDate), parseISO(o.dueDate).d <= 15 ? 'Q1' : 'Q2');
@@ -1360,8 +1387,8 @@ PAGES.home = () => {
   const pair = (lbl, a, b, cls = '') => `<div class="box stat ${cls}"><div class="lbl">${lbl}</div><div class="val">${money(a + b)}</div><div class="qq"><span>Q1 <b>${money(a)}</b></span><span>Q2 <b>${money(b)}</b></span></div></div>`;
 
   // personas
-  const ppl = S.people.filter(p => !p.archived).map(p => ({ p, l: personLedger(S, p.id) })).filter(x => Math.abs(x.l.balance) > .009);
-  const pplHTML = ppl.length ? ppl.map(({ p, l }) => `<div class="item clickable" data-act="openPerson" data-id="${p.id}">${avatar(p, 32)}<div class="main"><div class="t">${h(p.name)}</div><div class="s">${l.balance > 0 ? 'te debe' : 'le debes'} a hoy</div></div><div class="amt ${l.balance > 0 ? 'pos' : 'neg'}">${money(Math.abs(l.balance))}</div></div>`).join('') : `<div class="empty" style="padding:12px">Todos al corriente.</div>`;
+  const ppl = S.people.filter(p => !p.archived).map(p => ({ p, t: personMonthTotals(S, p.id, S.ui.ym) })).filter(x => x.t.total > .009 || x.t.inTotal > .009);
+  const pplHTML = ppl.length ? ppl.map(({ p, t }) => personMonthRow(p, t, 32)).join('') : `<div class="empty" style="padding:12px">Sin pagos con otras personas este mes.</div>`;
 
   return topbar('Mis quincenas', 'Lo que entra, lo que apartas y lo que te queda en cada quincena del mes', monthPicker())
     + setupNotice + cutNotice +
@@ -1372,7 +1399,7 @@ PAGES.home = () => {
       ${pair('Libre del mes', s1.free, s2.free, 'hero')}
     </div>
     <div class="qgrid mt">${quincenaPanel(k1, s1)}${quincenaPanel(k2, s2)}</div>
-    <div class="box mt"><h2>Personas <button class="btn sm" data-act="go" data-page="people">Ver todo</button></h2><div class="list">${pplHTML}</div></div>`;
+    <div class="box mt"><h2>Personas · ${MONTHS[parseYM(S.ui.ym).m]} <button class="btn sm" data-act="go" data-page="people">Ver todo</button></h2><div class="list">${pplHTML}</div></div>`;
 };
 
 function quincenaPanel(slot, sum) {
@@ -1475,7 +1502,7 @@ function quincenaPanel(slot, sum) {
   }).join('') || `<div class="empty" style="padding:12px">Ningún pago vence en estas fechas.</div>`;
 
   return `<section class="qpanel ${isNow ? 'now' : ''}">
-    <div class="between wrap"><div><h2 class="qtitle">${q === 'Q1' ? '1ª' : '2ª'} quincena ${isNow ? '<span class="chip lila">ACTUAL</span>' : ''}</h2><div class="small muted">Del ${dateLabel(range.from)} al ${dateLabel(addDaysISO(range.to, -1))} · recibes el <b class="clickable" data-act="editSalarySlot" data-slot="${slot}">${dateLabel(slotDate(S, slot))}</b>${S.slotDateOverride[slot] ? ' <span class="chip lila">cambiado</span>' : ''}</div></div>
+    <div class="between wrap"><div><h2 class="qtitle">${q === 'Q1' ? '1ª' : '2ª'} quincena ${isNow ? '<span class="chip lila">ACTUAL</span>' : ''}</h2><div class="small muted">Del ${dateLabel(range.from)} al ${dateLabel(addDaysISO(range.to, -1))} · recibes el <b class="clickable" data-act="editSalarySlot" data-slot="${slot}">${dateLabel(slotDate(S, slot))}</b>${slotDate(S, slot) !== slotBaseDate(S, slot) ? ' <span class="chip lila">cambiado</span>' : ''}</div></div>
       <div class="row"><button class="btn sm" data-act="editSalarySlot" data-slot="${slot}" title="Cambiar monto o día de pago de esta quincena">${ic('edit')} Nómina</button><button class="btn sm" data-act="newExtra" data-slot="${slot}">${ic('plus')} Extra</button></div></div>
     <div class="qfree2 ${sum.free < 0 ? 'neg' : ''}"><div><div class="lbl">Libre después de apartar</div><div class="val">${money(sum.free)}</div><div class="sub">${sum.free < 0 ? 'Te falta para cubrir esta quincena' : 'Lo que te queda disponible en esta quincena'}</div></div>
       <div class="rings"><div class="ring2 azul" style="--p:${pct}"><div><b>${pct}%</b><span>apartado</span></div></div><div class="ring2 verde" style="--p:${payPct}"><div><b>${payPct}%</b><span>pagado</span></div></div></div></div>
@@ -1492,7 +1519,6 @@ function quincenaPanel(slot, sum) {
     <div class="qmood ${mood[0]}"><b>${mood[1]}</b> · ${mood[2]}</div>
   </section>`;
 }
-function addDaysISO(s, n) { const { y, m, d } = parseISO(s); const t = new Date(y, m, d + n); return iso(t.getFullYear(), t.getMonth(), t.getDate()); }
 
 /* =====================================================================
    MOVIMIENTOS
@@ -1512,7 +1538,7 @@ PAGES.movements = () => {
     } else {
       rows = occAll(S).filter(o => (ui.movTab === 'month' ? o.payYM === ym : ymOfISO(o.chargeDate) === ym) && match(o.m) && movFilterMatch(o.m))
         .sort((a, b) => (ui.movTab === 'month' ? a.dueDate.localeCompare(b.dueDate) : a.chargeDate.localeCompare(b.chargeDate)))
-        .map(o => ({ o, amount: o.mine, q: slotForDate(S, o.dueDate).slice(8) }));
+        .map(o => ({ o, amount: o.mine, q: slotForDue(S, o.dueDate).slice(8) }));
     }
     const tot = round2(rows.reduce((s, r) => s + r.amount, 0));
     if (ui.movTab === 'budget') {
@@ -1703,7 +1729,7 @@ function cardDetail(c) {
     ${rows.length ? `<div class="row" style="margin:14px 0 4px"><button class="btn ${st.paid ? '' : 'primary'}" data-act="payStatement" data-card="${c.id}" data-ym="${ym}">${st.paid ? 'Desmarcar pago' : '✓ Marcar todo como pagado'}</button></div>` : ''}
     <div class="box mt"><h2>Próximos pagos <span class="sub">toca un mes para verlo</span></h2>${nextHTML}</div>
     <div class="pa-section mt"><div class="pa-title"><h2>Cargos que se pagan en ${monthName}</h2><span>${rows.length} cargo${rows.length === 1 ? '' : 's'}</span></div></div>
-    ${paTable(['Concepto', 'Tarjeta', 'Tipo', 'Cuotas', 'Monto', own ? 'Tu parte' : 'Tu parte', 'Estado'], rows.map(o => occPaRow(o, o.mine, slotForDate(S, o.dueDate).slice(8))), 'Sin cargos en este estado de cuenta.')}
+    ${paTable(['Concepto', 'Tarjeta', 'Tipo', 'Cuotas', 'Monto', own ? 'Tu parte' : 'Tu parte', 'Estado'], rows.map(o => occPaRow(o, o.mine, slotForDue(S, o.dueDate).slice(8))), 'Sin cargos en este estado de cuenta.')}
     ${msiRows.length ? `<div class="pa-section mt2"><div class="pa-title"><h2>A meses activos</h2><span>${msiRows.length} compra${msiRows.length === 1 ? '' : 's'}</span></div></div>${paTable(['Concepto', 'Tarjeta', 'Tipo', 'Cuotas', 'Cuota', 'Restante', 'Estado'], msiRows, '')}` : ''}`;
 }
 
@@ -1712,13 +1738,14 @@ function cardDetail(c) {
    ===================================================================== */
 PAGES.people = () => {
   if (ui.personId) return personDetail(personById(S, ui.personId));
-  const rows = S.people.filter(p => !p.archived).map(p => ({ p, l: personLedger(S, p.id) }));
-  const owesMe = round2(rows.filter(r => r.l.balance > 0).reduce((s, r) => s + r.l.balance, 0));
-  const iOwe = round2(rows.filter(r => r.l.balance < 0).reduce((s, r) => s - r.l.balance, 0));
+  const rows = S.people.filter(p => !p.archived).map(p => ({ p, t: personMonthTotals(S, p.id, S.ui.ym) }));
+  const owesMe = round2(rows.reduce((s, r) => s + r.t.inPend, 0));
+  const iOwe = round2(rows.reduce((s, r) => s + r.t.pend, 0));
+  const monthTxt = `${MONTHS[parseYM(S.ui.ym).m].toLowerCase()} ${parseYM(S.ui.ym).y}`;
   const archived = S.people.filter(p => p.archived);
   return topbar('Personas', 'Con quién compartes gastos, quién te debe y a quién le debes', `<button class="btn" data-act="newPayment">${ic('arrowDown')} Registrar pago</button><button class="btn primary" data-act="newPerson">${ic('plus')} Persona</button>`)
-    + `<div class="grid g2"><div class="box stat"><div class="lbl">Te deben</div><div class="val pos">${money(owesMe)}</div><div class="hint">a hoy</div></div><div class="box stat"><div class="lbl">Debes</div><div class="val neg">${money(iOwe)}</div><div class="hint">a hoy</div></div></div>
-    <div class="box mt"><div class="list">${rows.map(({ p, l }) => `<div class="item clickable" data-act="openPerson" data-id="${p.id}">${avatar(p)}<div class="main"><div class="t">${h(p.name)}</div><div class="s">${l.upcoming.length ? `<span>${l.upcoming.length} cargos próximos</span>` : ''}${p.notes ? `<span>${h(p.notes)}</span>` : ''}</div></div><div class="amt ${l.balance > 0 ? 'pos' : l.balance < 0 ? 'neg' : 'muted'}">${Math.abs(l.balance) < .01 ? 'Al corriente' : money(Math.abs(l.balance))}<div class="s">${l.balance > 0 ? 'te debe' : l.balance < 0 ? 'le debes' : ''}</div></div></div>`).join('') || '<div class="empty">Agrega a las personas con las que compartes gastos.</div>'}</div></div>`
+    + `<div class="grid g2"><div class="box stat"><div class="lbl">Falta por pagar</div><div class="val ${iOwe > .009 ? 'neg' : 'pos'}">${iOwe > .009 ? money(iOwe) : '✓ Todo pagado'}</div><div class="hint">en ${monthTxt}</div></div><div class="box stat"><div class="lbl">Te deben</div><div class="val pos">${money(owesMe)}</div><div class="hint">en ${monthTxt}</div></div></div>
+    <div class="box mt"><div class="list">${rows.map(({ p, t }) => personMonthRow(p, t)).join('') || '<div class="empty">Agrega a las personas con las que compartes gastos.</div>'}</div></div>`
     + (archived.length ? `<div class="box mt"><h2>Archivadas</h2><div class="list">${archived.map(p => `<div class="item">${avatar(p, 30)}<div class="main"><div class="t">${h(p.name)}</div></div><button class="btn sm" data-act="unarchivePerson" data-id="${p.id}">Restaurar</button></div>`).join('')}</div></div>` : '');
 };
 function personDetail(p) {
@@ -1745,6 +1772,21 @@ function personDetail(p) {
 }
 
 // Cuenta del mes con una persona (como en la app de Axel): lo que le toca pagar con las quincenas de este mes.
+// Cuenta del mes con una persona: total que le toca pagarle en tus quincenas del mes, pagado y lo que falta.
+function personMonthTotals(S, pid, ym) {
+  let total = 0, paid = 0;
+  for (const q of ['Q1', 'Q2']) for (const it of apartItemsForSlot(S, slotKey(ym, q))) if (it.o.owedTo === pid) { total += it.amount; if (isPaid(S, it.o)) paid += it.amount; }
+  const from = slotDate(S, slotKey(ym, 'Q1')), to = slotDate(S, slotKey(addYM(ym, 1), 'Q1'));
+  let inTotal = 0, inPend = 0;
+  for (const o of occAll(S)) { const part = o.parts.find(x => x.personId === pid); if (part && part.amount > 0 && o.dueDate >= from && o.dueDate < to) { inTotal += part.amount; if (!isPaid(S, o)) inPend += part.amount; } }
+  return { total: round2(total), paid: round2(paid), pend: round2(total - paid), inTotal: round2(inTotal), inPend: round2(inPend) };
+}
+const personMonthRow = (p, t, size) => {
+  const ok = t.pend < .01;
+  const sub = t.total > .009 ? `Total del mes ${money(t.total)} · pagado ${money(t.paid)}` : 'Sin pagos este mes';
+  const inLine = t.inPend > .009 ? ` · te debe ${money(t.inPend)}` : '';
+  return `<div class="item clickable" data-act="openPerson" data-id="${p.id}">${avatar(p, size)}<div class="main"><div class="t">${h(p.name)}</div><div class="s">${sub}${inLine}</div></div><div class="amt ${ok ? 'pos' : 'neg'}">${ok ? (t.total > .009 ? '✓ Pagado' : '—') : money(t.pend)}<div class="s">${ok ? (t.total > .009 ? 'todo pagado' : '') : 'falta por pagarle'}</div></div></div>`;
+};
 function personMonthAccount(p) {
   const ym = S.ui.ym;
   const rows = [];
@@ -1753,7 +1795,7 @@ function personMonthAccount(p) {
   }
   // lo que esa persona te debe a ti (su parte de compras tuyas) que vence en este mes
   const from = slotDate(S, slotKey(ym, 'Q1')), to = slotDate(S, slotKey(addYM(ym, 1), 'Q1'));
-  for (const o of occAll(S)) { const part = o.parts.find(x => x.personId === p.id); if (part && part.amount > 0 && o.dueDate >= from && o.dueDate < to) rows.push({ o, amount: part.amount, q: slotForDate(S, o.dueDate).slice(8), dir: 'in' }); }
+  for (const o of occAll(S)) { const part = o.parts.find(x => x.personId === p.id); if (part && part.amount > 0 && o.dueDate >= from && o.dueDate < to) rows.push({ o, amount: part.amount, q: slotForDue(S, o.dueDate).slice(8), dir: 'in' }); }
   rows.sort((a, b) => (a.dir === b.dir ? 0 : a.dir === 'out' ? -1 : 1) || ({ msi: 0, fixed: 1, single: 2, owed: 3 }[a.o.m.type] - { msi: 0, fixed: 1, single: 2, owed: 3 }[b.o.m.type]) || a.o.dueDate.localeCompare(b.o.dueDate));
   const out = rows.filter(r => r.dir === 'out'), inn = rows.filter(r => r.dir === 'in');
   const sum = (list, f) => round2(list.reduce((s, r) => s + (f(r) ? r.amount : 0), 0));
@@ -1956,6 +1998,11 @@ function closeModal() { $('#modal').innerHTML = ''; }
 const fv = (root, name) => { const el = root.querySelector(`[name="${name}"]`); if (!el) return ''; if (el.type === 'checkbox') return el.checked; return el.value; };
 const num = v => { const n = Number(String(v).replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : 0; };
 const catOptions = sel => `<option value="">Sin categoría</option>${S.categories.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${c.icon} ${h(c.name)}</option>`).join('')}`;
+// Explica el neto: a hoy + lo que viene en 30 días
+function personNetText(l) {
+  if (Math.abs(l.net30) < .01) return 'Al corriente';
+  return 'Lo que falta en los próximos 30 días · lo que ya marcaste pagado no cuenta';
+}
 const personOptions = (sel, placeholder = 'Elige persona') => `<option value="">${placeholder}</option>${S.people.filter(p => !p.archived || p.id === sel).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${h(p.name)}</option>`).join('')}<option value="__new">＋ Nueva persona…</option>`;
 function ensurePersonSelect(sel) {
   if (sel.value !== '__new') return;
@@ -2226,7 +2273,7 @@ function openOccurrence(id) {
   const plan = apartPlan(S, o);
   const paid = isPaid(S, o);
   // Q1 y Q2 del mes con que lo estás apartando ahora (el mes de su quincena actual)
-  const bm = plan.length ? slotParts(plan[0].slot).ym : (o.budgetYM || slotParts(slotForDate(S, o.dueDate)).ym);
+  const bm = plan.length ? slotParts(plan[0].slot).ym : (o.budgetYM || slotParts(slotForDue(S, o.dueDate)).ym);
   const A = slotKey(bm, 'Q1'), L = slotKey(bm, 'Q2');
   const sl = k => `${slotLabel(k)} (${dateLabel(slotDate(S, k))})`;
   const custom = S.apartCustom?.[o.id];
